@@ -23,7 +23,7 @@ enum { ItemShow = 0, ItemRefresh = 1, ItemSettings = 2, ItemDisableSep = 3,
        ItemIssues = 4, ItemAbout = 5 };
 
 static GHPanelView *sPanel;
-static bool sPanelRegistered;
+static uint64_t sPanelHandle;
 
 static intptr_t npp(uint32_t msg, uintptr_t w = 0, intptr_t l = 0) {
     return nppData._sendMessage(nppData._nppHandle, msg, w, l);
@@ -162,20 +162,30 @@ static GHPanelView *thePanel() {
     return sPanel;
 }
 
+// Registered through the macOS panel family (NPPM_DMM_REGISTERPANEL), the
+// way NppMarkdownPanel does it — NOT through NPPM_DMMREGASDCKDLG. The
+// Windows-named registration always carries a dock-side hint (CONT_LEFT is
+// 0, so even a zero uMask reads as "left"), and the host's remembered-side
+// store encodes "right" as key-absent — so a hint-carrying panel moved to
+// the right dock snaps back to its hint side at every launch. Hint-less
+// registration keeps both dock sides remembered.
 static void showPanel() {
     GHPanelView *p = thePanel();
-    if (!sPanelRegistered) {
-        tTbData d = {};
-        d.hClient = (__bridge void *)p;
-        d.pszName = PLUGIN_NAME;
-        d.dlgID = ItemShow;  // a plain open command, as session restore requires
-        d.uMask = DWS_DF_CONT_LEFT;
-        d.pszModuleName = PLUGIN_MODULE;
-        d.pszAddInfo = "";
-        sPanelRegistered = npp(NPPM_DMMREGASDCKDLG, 0, (intptr_t)&d) != 0;
+    if (!sPanelHandle) {
+        intptr_t h = npp(NPPM_DMM_REGISTERPANEL, (uintptr_t)(__bridge void *)p,
+                         (intptr_t)PLUGIN_NAME);
+        if (h > 0) {
+            sPanelHandle = (uint64_t)h;
+            // Session-restore metadata: a panel visible at quit reopens at
+            // the next launch via this plain open command.
+            NppPanelInfo info;
+            info.moduleName = PLUGIN_MODULE;
+            info.cmdIndex = ItemShow;
+            npp(NPPM_DMM_SETPANELINFO, (uintptr_t)sPanelHandle, (intptr_t)&info);
+        }
     }
-    if (sPanelRegistered)
-        npp(NPPM_DMMSHOW, 0, (intptr_t)(__bridge void *)p);
+    if (sPanelHandle)
+        npp(NPPM_DMM_SHOWPANEL, (uintptr_t)sPanelHandle, 0);
     ghrvTrace(@"panel_shown");
 }
 

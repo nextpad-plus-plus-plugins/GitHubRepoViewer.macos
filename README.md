@@ -17,8 +17,9 @@ macOS port of [GitHubRepoViewer](https://github.com/ufoptg/GitHubRepoViewer)
    Token (classic: `repo` scope; fine-grained: Contents read & write, plus
    Issues read). The token is stored in the **macOS Keychain**, never in a
    file. For the Issues view, list organizations/users, comma-separated.
-2. **Plugins > GitHub Repo Viewer > Show GitHub Panel** — the panel docks on
-   the left. The `Repositories | Issues` switch at the top selects the view;
+2. **Plugins > GitHub Repo Viewer > Show GitHub Panel** — the panel docks
+   beside the editor; move it with the title-bar dock buttons and the side
+   is remembered. The `Repositories | Issues` switch at the top selects the view;
    the filter box narrows either one. ⟳ refetches, ⚙ opens Settings.
 3. Double-click a file to open it. On save, the plugin asks before pushing
    (disable the question in Settings, or tick "Always push" in the dialog).
