@@ -9,6 +9,30 @@
 #include <stdlib.h>
 #include <unordered_map>
 
+// Debug trace: GHRV_NPP_TRACE env var names a file to append one line per
+// event. Lives here (not Plugin.mm) so every layer, core_test included, links.
+void ghrvTrace(NSString *fmt, ...) {
+    static NSString *path = ^NSString * {
+        const char *p = getenv("GHRV_NPP_TRACE");
+        return p && *p ? [NSString stringWithUTF8String:p] : nil;
+    }();
+    if (!path) return;
+    va_list args;
+    va_start(args, fmt);
+    NSString *line = [[NSString alloc] initWithFormat:fmt arguments:args];
+    va_end(args);
+    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!h) {
+        [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];
+        h = [NSFileHandle fileHandleForWritingAtPath:path];
+    }
+    if (!h) return;
+    [h seekToEndOfFile];
+    [h writeData:[[line stringByAppendingString:@"\n"]
+                  dataUsingEncoding:NSUTF8StringEncoding]];
+    [h closeFile];
+}
+
 @implementation GHRepo
 @end
 @implementation GHEntry

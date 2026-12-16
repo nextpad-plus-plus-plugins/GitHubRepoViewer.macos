@@ -35,28 +35,6 @@ static void fail(NSException *e) {
 
 #define SAFE(body) @try { body; } @catch (NSException *e) { fail(e); }
 
-void ghrvTrace(NSString *fmt, ...) {
-    static NSString *path = ^NSString * {
-        const char *p = getenv("GHRV_NPP_TRACE");
-        return p && *p ? [NSString stringWithUTF8String:p] : nil;
-    }();
-    if (!path) return;
-    va_list args;
-    va_start(args, fmt);
-    NSString *line = [[NSString alloc] initWithFormat:fmt arguments:args];
-    va_end(args);
-    NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (!h) {
-        [[NSFileManager defaultManager] createFileAtPath:path contents:nil attributes:nil];
-        h = [NSFileHandle fileHandleForWritingAtPath:path];
-    }
-    if (!h) return;
-    [h seekToEndOfFile];
-    [h writeData:[[line stringByAppendingString:@"\n"]
-                  dataUsingEncoding:NSUTF8StringEncoding]];
-    [h closeFile];
-}
-
 static void setStatus(NSString *text) {
     npp(NPPM_SETSTATUSBAR, STATUSBAR_DOC_TYPE, (intptr_t)text.UTF8String);
 }
