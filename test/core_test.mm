@@ -176,6 +176,59 @@ int main() {
         beta = groups[1];
         check(beta.issues[0].number == 7, "comments sort puts the most-discussed first");
 
+        // ── issue detail / comments / thread markdown ─────────────────────
+        GHIssue *det = ghrvParseIssueDetail(d(R"({
+          "number": 12, "title": "Dark mode flashes", "state": "open",
+          "html_url": "https://github.com/acme/beta/issues/12",
+          "comments": 2, "user": {"login": "carol"},
+          "created_at": "2026-10-05T08:00:00Z", "updated_at": "2026-12-01T10:00:00Z",
+          "repository_url": "https://api.github.com/repos/acme/beta",
+          "body": "First line\r\nSecond line",
+          "labels": [{"name": "bug", "color": "d73a4a"}]})"), &err);
+        check(det && det.number == 12 && [det.state isEqualToString:@"open"] &&
+              [det.repoFullName isEqualToString:@"acme/beta"] &&
+              [det.body containsString:@"Second line"],
+              "issue detail parses with body and state");
+        err = nil;
+        check(!ghrvParseIssueDetail(d(R"({"number":1,"pull_request":{},
+              "repository_url":"https://api.github.com/repos/a/b"})"), &err) &&
+              err.length,
+              "PR detail rejected");
+
+        NSArray<GHComment *> *comments = ghrvParseComments(d(R"([
+          {"user": {"login": "dave"}, "created_at": "2026-10-06T09:00:00Z",
+           "body": "I can reproduce."},
+          {"user": {"login": "erin"}, "created_at": "2026-10-07T10:00:00Z",
+           "body": "Fix incoming.\r\nPR soon."}
+        ])"), &err);
+        check(comments.count == 2 && [comments[0].author isEqualToString:@"dave"] &&
+              [comments[1].body containsString:@"PR soon"],
+              "comments parse");
+        check(!ghrvParseComments(d("{}"), &err), "non-array comments rejected");
+
+        NSString *md = ghrvIssueThreadMarkdown(det, comments);
+        check([md hasPrefix:@"# Dark mode flashes\n"] &&
+              [md containsString:@"`acme/beta` · issue #12 · open"] &&
+              [md containsString:@"**@carol** opened on "] &&
+              [md containsString:@"`bug`"] &&
+              [md containsString:@"<https://github.com/acme/beta/issues/12>"],
+              "thread markdown header");
+        NSRange c1 = [md rangeOfString:@"## 💬 @dave"];
+        NSRange c2 = [md rangeOfString:@"## 💬 @erin"];
+        check(c1.location != NSNotFound && c2.location != NSNotFound &&
+              c1.location < c2.location && ![md containsString:@"\r"],
+              "comments in order, CRLF normalized");
+        check(![md containsString:@"Showing the first"],
+              "no truncation footer when all comments are present");
+        det.comments = 50;
+        md = ghrvIssueThreadMarkdown(det, comments);
+        check([md containsString:@"Showing the first 2 of 50 comments"],
+              "truncation footer when the comment fetch was capped");
+
+        check([ghrvIssueCachePathFor(@"acme/beta", 12)
+                  containsString:@"/cache/issues/acme/beta-issue-12.md"],
+              "issue cache path");
+
         [[NSFileManager defaultManager] removeItemAtPath:dir error:nil];
     }
     printf("%d passed, %d failed\n", passed, failed);

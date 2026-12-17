@@ -26,9 +26,15 @@
 
 @interface GHIssue : NSObject
 @property(nonatomic, copy) NSString *repoFullName, *title, *htmlUrl, *author;
+@property(nonatomic, copy) NSString *body, *state;  // set by the detail fetch only
 @property(nonatomic) NSInteger number, comments;
 @property(nonatomic, strong) NSDate *updatedAt, *createdAt;
 @property(nonatomic, copy) NSArray<GHLabel *> *labels;
+@end
+
+@interface GHComment : NSObject
+@property(nonatomic, copy) NSString *author, *body;
+@property(nonatomic, strong) NSDate *createdAt;
 @end
 
 @interface GHIssueGroup : NSObject
@@ -100,6 +106,21 @@ NSArray<GHIssue *> *ghrvParseIssuePage(NSData *body, NSInteger *total, NSString 
 // "created" or "comments" (descending).
 NSArray<GHIssueGroup *> *ghrvGroupIssues(NSArray<GHIssue *> *issues, NSString *sort);
 
+// Single REST issue object (GET /repos/o/r/issues/n) → GHIssue with body and
+// state; nil (with *err) for PRs and malformed objects.
+GHIssue *ghrvParseIssueDetail(NSData *body, NSString **err);
+
+// Issue-comments page (array of comment objects).
+NSArray<GHComment *> *ghrvParseComments(NSData *body, NSString **err);
+
+// The whole thread (issue header + body + comments) as one Markdown document.
+// Pure; appends a truncation footer when issue.comments > comments.count.
+NSString *ghrvIssueThreadMarkdown(GHIssue *issue, NSArray<GHComment *> *comments);
+
+// Local cache file for an issue-thread snapshot (cache/issues/<owner>/
+// <repo>-issue-<n>.md). Nothing here ever gets a push mapping.
+NSString *ghrvIssueCachePathFor(NSString *repoFullName, NSInteger number);
+
 // ── GitHubApi.mm: async REST client (completions on the main queue) ─────────
 
 typedef void (^GHReposDone)(NSArray<GHRepo *> *repos, NSString *error);
@@ -108,6 +129,10 @@ typedef void (^GHFileDone)(NSData *bytes, NSString *sha, NSString *error);
 typedef void (^GHPushDone)(NSString *newSha, NSString *error);
 // issues: all configured owners merged; total > issues.count means truncated.
 typedef void (^GHIssuesDone)(NSArray<GHIssue *> *issues, NSInteger total, NSString *error);
+// thread: issue is nil only on total failure; a comment-page error arrives
+// with the issue and whatever comments were fetched before it.
+typedef void (^GHThreadDone)(GHIssue *issue, NSArray<GHComment *> *comments,
+                             NSString *error);
 
 void ghApiFetchRepos(GHReposDone done);
 void ghApiFetchDir(NSString *owner, NSString *repo, NSString *branch,
@@ -116,12 +141,15 @@ void ghApiFetchFile(NSString *owner, NSString *repo, NSString *branch,
                     NSString *path, GHFileDone done);
 void ghApiPushFile(GHMapping *m, NSData *bytes, GHPushDone done);
 void ghApiFetchIssues(NSArray<NSString *> *owners, NSString *sort, GHIssuesDone done);
+void ghApiFetchIssueThread(NSString *repoFullName, NSInteger number, GHThreadDone done);
 
 // ── Panel.mm ────────────────────────────────────────────────────────────────
 
 @interface GHPanelView : NSView
 @property(nonatomic, copy) void (^onOpenFile)(NSString *owner, NSString *repo,
                                               NSString *branch, NSString *path);
+// Opens an already-written local file in the editor (no mapping, no push).
+@property(nonatomic, copy) void (^onOpenLocalFile)(NSString *path);
 @property(nonatomic, copy) void (^onOpenSettings)(void);
 - (void)refresh;               // refetch whichever view is active
 - (void)showStatus:(NSString *)status;

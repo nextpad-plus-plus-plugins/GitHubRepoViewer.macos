@@ -951,7 +951,7 @@ static NSArray<NSString *> *sortKeys() {
     id item = [ov itemAtRow:row];
     if (ov == _issueOutline) {
         if ([item isKindOfClass:GHIssue.class]) {
-            [self openIssueInBrowser:item];
+            [self openIssueThread:item];
         } else if ([item isKindOfClass:GHIssueGroup.class]) {
             if ([ov isItemExpanded:item]) [ov collapseItem:item];
             else [ov expandItem:item];
@@ -973,6 +973,45 @@ static NSArray<NSString *> *sortKeys() {
         [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:issue.htmlUrl]];
 }
 
+// Fetch the whole thread and open it in the editor as a Markdown snapshot.
+// Deliberately NO GHMapping for the cache file: saving the buffer can never
+// push anything back to GitHub.
+- (void)openIssueThread:(GHIssue *)issue {
+    [self showStatus:[NSString stringWithFormat:@"Loading %@ #%ld…",
+                      issue.repoFullName, (long)issue.number]];
+    ghApiFetchIssueThread(issue.repoFullName, issue.number,
+                          ^(GHIssue *detail, NSArray<GHComment *> *comments,
+                            NSString *error) {
+        if (!detail) {
+            [self showStatus:[NSString stringWithFormat:@"Could not load #%ld — %@",
+                              (long)issue.number, error ?: @"unknown error"]];
+            ghrvTrace(@"thread_error %@ #%ld: %@", issue.repoFullName,
+                      (long)issue.number, error);
+            return;
+        }
+        NSString *md = ghrvIssueThreadMarkdown(detail, comments);
+        NSString *local = ghrvIssueCachePathFor(detail.repoFullName, detail.number);
+        [NSFileManager.defaultManager
+                  createDirectoryAtPath:local.stringByDeletingLastPathComponent
+            withIntermediateDirectories:YES attributes:nil error:nil];
+        if (![md writeToFile:local atomically:YES
+                    encoding:NSUTF8StringEncoding error:nil]) {
+            [self showStatus:@"Could not write the issue cache file."];
+            return;
+        }
+        if (self.onOpenLocalFile) self.onOpenLocalFile(local);
+        NSString *status = [NSString stringWithFormat:@"%@ #%ld · %lu comment%@",
+                            detail.repoFullName, (long)detail.number,
+                            (unsigned long)comments.count,
+                            comments.count == 1 ? @"" : @"s"];
+        if (error.length) status = [status stringByAppendingFormat:@" · %@", error];
+        [self showStatus:status];
+        ghrvTrace(@"thread_opened %@ #%ld %lu comments%@", detail.repoFullName,
+                  (long)detail.number, (unsigned long)comments.count,
+                  error.length ? [@" partial: " stringByAppendingString:error] : @"");
+    });
+}
+
 // ── context menus ───────────────────────────────────────────────────────────
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
@@ -989,6 +1028,7 @@ static NSArray<NSString *> *sortKeys() {
     };
     if (ov == _issueOutline) {
         if ([item isKindOfClass:GHIssue.class]) {
+            add(@"Open Thread in Editor", @selector(ctxOpenThread:));
             add(@"Open in Browser", @selector(ctxOpenIssue:));
             add(@"Copy URL", @selector(ctxCopyIssueUrl:));
             add(@"Copy Title", @selector(ctxCopyIssueTitle:));
@@ -1005,6 +1045,7 @@ static NSArray<NSString *> *sortKeys() {
     add(n.isDir ? @"Copy GitHub URL" : @"Copy Raw URL", @selector(ctxCopyUrl:));
 }
 
+- (void)ctxOpenThread:(NSMenuItem *)mi { [self openIssueThread:mi.representedObject]; }
 - (void)ctxOpenIssue:(NSMenuItem *)mi { [self openIssueInBrowser:mi.representedObject]; }
 - (void)ctxCopyIssueUrl:(NSMenuItem *)mi {
     copyString(((GHIssue *)mi.representedObject).htmlUrl);

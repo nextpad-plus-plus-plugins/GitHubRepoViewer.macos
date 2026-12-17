@@ -41,6 +41,8 @@ void ghrvTrace(NSString *fmt, ...) {
 @end
 @implementation GHIssue
 @end
+@implementation GHComment
+@end
 @implementation GHIssueGroup
 @end
 @implementation GHMapping
@@ -237,6 +239,27 @@ NSString *ghrvCachePathFor(NSString *owner, NSString *repo, NSString *branch,
     return [p stringByAppendingPathComponent:rel];
 }
 
+NSString *ghrvIssueCachePathFor(NSString *repoFullName, NSInteger number) {
+    NSString *(^safe)(NSString *) = ^(NSString *s) {
+        NSString *v = [[s componentsSeparatedByString:@".."]
+                       componentsJoinedByString:@"__"];
+        v = [v stringByReplacingOccurrencesOfString:@"/" withString:@"__"];
+        return v.length ? v : @"_unknown";
+    };
+    NSRange slash = [repoFullName rangeOfString:@"/"];
+    NSString *owner = slash.location != NSNotFound
+        ? [repoFullName substringToIndex:slash.location] : @"";
+    NSString *repo = slash.location != NSNotFound
+        ? [repoFullName substringFromIndex:NSMaxRange(slash)] : repoFullName;
+    NSString *root = [[ghrvSettingsDir() stringByAppendingPathComponent:@"cache"]
+                      stringByAppendingPathComponent:@"issues"];
+    // The repo name leads the file name because the file name is the tab title.
+    return [[root stringByAppendingPathComponent:safe(owner)]
+            stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"%@-issue-%ld.md",
+                 safe(repo), (long)number]];
+}
+
 // ── color / time helpers ────────────────────────────────────────────────────
 
 double ghrvHexLuminance(NSString *hex) {
@@ -339,6 +362,49 @@ BOOL ghrvParseContents(NSData *body, NSData **bytes, NSString **sha, NSString **
     return YES;
 }
 
+static NSISO8601DateFormatter *isoFmt(void) {
+    static NSISO8601DateFormatter *iso;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ iso = [NSISO8601DateFormatter new]; });
+    return iso;
+}
+
+// One issue object (Search item or REST detail — same shape) → GHIssue;
+// nil for PRs (both endpoints serve PRs as issues) and malformed objects.
+static GHIssue *issueFromDict(NSDictionary *it) {
+    if (it[@"pull_request"]) return nil;
+    GHIssue *is = [GHIssue new];
+    id num = it[@"number"];
+    is.number = [num isKindOfClass:NSNumber.class] ? [num integerValue] : 0;
+    is.title = str(it, @"title");
+    is.htmlUrl = str(it, @"html_url");
+    is.body = str(it, @"body");
+    is.state = str(it, @"state");
+    id com = it[@"comments"];
+    is.comments = [com isKindOfClass:NSNumber.class] ? [com integerValue] : 0;
+    is.author = [it[@"user"] isKindOfClass:NSDictionary.class]
+                    ? str(it[@"user"], @"login") : @"";
+    is.updatedAt = [isoFmt() dateFromString:str(it, @"updated_at")];
+    is.createdAt = [isoFmt() dateFromString:str(it, @"created_at")];
+    // ".../repos/<owner>/<repo>" → "<owner>/<repo>"
+    NSString *repoUrl = str(it, @"repository_url");
+    NSRange r = [repoUrl rangeOfString:@"/repos/"];
+    is.repoFullName = r.location != NSNotFound
+        ? [repoUrl substringFromIndex:NSMaxRange(r)] : @"";
+    NSMutableArray<GHLabel *> *labels = [NSMutableArray new];
+    if ([it[@"labels"] isKindOfClass:NSArray.class]) {
+        for (id le in (NSArray *)it[@"labels"]) {
+            if (![le isKindOfClass:NSDictionary.class]) continue;
+            GHLabel *l = [GHLabel new];
+            l.name = str(le, @"name");
+            l.hex = str(le, @"color").lowercaseString;
+            if (l.name.length) [labels addObject:l];
+        }
+    }
+    is.labels = labels;
+    return (is.number > 0 && is.repoFullName.length) ? is : nil;
+}
+
 NSArray<GHIssue *> *ghrvParseIssuePage(NSData *body, NSInteger *total, NSString **err) {
     NSDictionary *d = parseJson(body, NSDictionary.class, err);
     if (!d) return nil;
@@ -351,45 +417,90 @@ NSArray<GHIssue *> *ghrvParseIssuePage(NSData *body, NSInteger *total, NSString 
         if (err) *err = @"unexpected GitHub response (no items)";
         return nil;
     }
-    static NSISO8601DateFormatter *iso;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{ iso = [NSISO8601DateFormatter new]; });
-
     NSMutableArray<GHIssue *> *out = [NSMutableArray new];
     for (id e in (NSArray *)itemsObj) {
         if (![e isKindOfClass:NSDictionary.class]) continue;
-        NSDictionary *it = e;
-        if (it[@"pull_request"]) continue;  // is:issue should exclude PRs; be safe
-        GHIssue *is = [GHIssue new];
-        id num = it[@"number"];
-        is.number = [num isKindOfClass:NSNumber.class] ? [num integerValue] : 0;
-        is.title = str(it, @"title");
-        is.htmlUrl = str(it, @"html_url");
-        id com = it[@"comments"];
-        is.comments = [com isKindOfClass:NSNumber.class] ? [com integerValue] : 0;
-        is.author = [it[@"user"] isKindOfClass:NSDictionary.class]
-                        ? str(it[@"user"], @"login") : @"";
-        is.updatedAt = [iso dateFromString:str(it, @"updated_at")];
-        is.createdAt = [iso dateFromString:str(it, @"created_at")];
-        // ".../repos/<owner>/<repo>" → "<owner>/<repo>"
-        NSString *repoUrl = str(it, @"repository_url");
-        NSRange r = [repoUrl rangeOfString:@"/repos/"];
-        is.repoFullName = r.location != NSNotFound
-            ? [repoUrl substringFromIndex:NSMaxRange(r)] : @"";
-        NSMutableArray<GHLabel *> *labels = [NSMutableArray new];
-        if ([it[@"labels"] isKindOfClass:NSArray.class]) {
-            for (id le in (NSArray *)it[@"labels"]) {
-                if (![le isKindOfClass:NSDictionary.class]) continue;
-                GHLabel *l = [GHLabel new];
-                l.name = str(le, @"name");
-                l.hex = str(le, @"color").lowercaseString;
-                if (l.name.length) [labels addObject:l];
-            }
-        }
-        is.labels = labels;
-        if (is.number > 0 && is.repoFullName.length) [out addObject:is];
+        GHIssue *is = issueFromDict(e);
+        if (is) [out addObject:is];
     }
     return out;
+}
+
+GHIssue *ghrvParseIssueDetail(NSData *body, NSString **err) {
+    NSDictionary *d = parseJson(body, NSDictionary.class, err);
+    if (!d) return nil;
+    GHIssue *is = issueFromDict(d);
+    if (!is && err)
+        *err = @"This is a pull request, or GitHub returned an unexpected issue object.";
+    return is;
+}
+
+NSArray<GHComment *> *ghrvParseComments(NSData *body, NSString **err) {
+    NSArray *arr = parseJson(body, NSArray.class, err);
+    if (!arr) return nil;
+    NSMutableArray<GHComment *> *out = [NSMutableArray new];
+    for (id e in arr) {
+        if (![e isKindOfClass:NSDictionary.class]) continue;
+        NSDictionary *d = e;
+        GHComment *c = [GHComment new];
+        c.author = [d[@"user"] isKindOfClass:NSDictionary.class]
+                       ? str(d[@"user"], @"login") : @"";
+        c.body = str(d, @"body");
+        c.createdAt = [isoFmt() dateFromString:str(d, @"created_at")];
+        [out addObject:c];
+    }
+    return out;
+}
+
+// GitHub serves bodies with CRLF; the snapshot should not open as a
+// mixed-endings file.
+static NSString *mdNormalized(NSString *s) {
+    return s.length ? [s stringByReplacingOccurrencesOfString:@"\r\n"
+                                                   withString:@"\n"] : @"";
+}
+
+NSString *ghrvIssueThreadMarkdown(GHIssue *issue, NSArray<GHComment *> *comments) {
+    static NSDateFormatter *fmt;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fmt = [NSDateFormatter new];
+        fmt.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+        fmt.dateFormat = @"yyyy-MM-dd HH:mm";
+    });
+    NSString *(^when)(NSDate *) = ^(NSDate *date) {
+        return date ? [fmt stringFromDate:date] : @"unknown date";
+    };
+
+    NSMutableString *md = [NSMutableString new];
+    [md appendFormat:@"# %@\n\n", issue.title.length ? issue.title : @"(untitled)"];
+    [md appendFormat:@"`%@` · issue #%ld", issue.repoFullName, (long)issue.number];
+    if (issue.state.length) [md appendFormat:@" · %@", issue.state];
+    [md appendString:@"\n"];
+    [md appendFormat:@"**@%@** opened on %@",
+     issue.author.length ? issue.author : @"ghost", when(issue.createdAt)];
+    if (issue.labels.count) {
+        [md appendString:@" · labels:"];
+        for (GHLabel *l in issue.labels) [md appendFormat:@" `%@`", l.name];
+    }
+    [md appendString:@"\n"];
+    if (issue.htmlUrl.length) [md appendFormat:@"<%@>\n", issue.htmlUrl];
+    [md appendString:@"\n---\n\n"];
+    NSString *body = mdNormalized(issue.body);
+    [md appendString:body.length ? body : @"*No description provided.*"];
+    if (![md hasSuffix:@"\n"]) [md appendString:@"\n"];
+
+    for (GHComment *c in comments) {
+        [md appendFormat:@"\n---\n\n## 💬 @%@ — %@\n\n",
+         c.author.length ? c.author : @"ghost", when(c.createdAt)];
+        NSString *cb = mdNormalized(c.body);
+        [md appendString:cb.length ? cb : @"*(empty comment)*"];
+        if (![md hasSuffix:@"\n"]) [md appendString:@"\n"];
+    }
+    if (issue.comments > (NSInteger)comments.count)
+        [md appendFormat:@"\n---\n\n*Showing the first %lu of %ld comments — "
+                         @"open the issue on GitHub for the rest.*\n",
+         (unsigned long)comments.count, (long)issue.comments];
+    return md;
 }
 
 NSArray<GHIssueGroup *> *ghrvGroupIssues(NSArray<GHIssue *> *issues, NSString *sort) {

@@ -229,6 +229,46 @@ static void issueStep(GHIssueScan *scan, GHIssuesDone done) {
     });
 }
 
+// ── issue thread (detail + all comments) ────────────────────────────────────
+
+static void fetchCommentPage(NSString *repoFullName, NSInteger number, int page,
+                             GHIssue *issue, NSMutableArray<GHComment *> *acc,
+                             GHThreadDone done) {
+    NSArray *q = @[
+        [NSURLQueryItem queryItemWithName:@"per_page" value:@"100"],
+        [NSURLQueryItem queryItemWithName:@"page"
+                                    value:[NSString stringWithFormat:@"%d", page]],
+    ];
+    NSString *path = [NSString stringWithFormat:@"/repos/%@/issues/%ld/comments",
+                      repoFullName, (long)number];
+    request(@"GET", path, q, nil, ^(long status, NSData *body, NSString *terr) {
+        if (status != 200) {  // keep the issue + comments fetched so far
+            done(issue, acc, apiError(status, body, terr));
+            return;
+        }
+        NSString *perr;
+        NSArray<GHComment *> *list = ghrvParseComments(body, &perr);
+        if (!list) { done(issue, acc, perr); return; }
+        [acc addObjectsFromArray:list];
+        // 10 pages = 1000 comments; the snapshot notes truncation beyond that.
+        if (list.count < 100 || page >= 10) { done(issue, acc, nil); return; }
+        fetchCommentPage(repoFullName, number, page + 1, issue, acc, done);
+    });
+}
+
+void ghApiFetchIssueThread(NSString *repoFullName, NSInteger number, GHThreadDone done) {
+    NSString *path = [NSString stringWithFormat:@"/repos/%@/issues/%ld",
+                      repoFullName, (long)number];
+    request(@"GET", path, @[], nil, ^(long status, NSData *body, NSString *terr) {
+        if (status != 200) { done(nil, nil, apiError(status, body, terr)); return; }
+        NSString *perr;
+        GHIssue *is = ghrvParseIssueDetail(body, &perr);
+        if (!is) { done(nil, nil, perr); return; }
+        if (is.comments <= 0) { done(is, @[], nil); return; }
+        fetchCommentPage(repoFullName, number, 1, is, [NSMutableArray new], done);
+    });
+}
+
 void ghApiFetchIssues(NSArray<NSString *> *owners, NSString *sort, GHIssuesDone done) {
     if (!owners.count) { done(@[], 0, nil); return; }
     GHIssueScan *scan = new GHIssueScan();

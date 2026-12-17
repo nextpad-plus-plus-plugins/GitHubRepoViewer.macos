@@ -155,6 +155,9 @@ static GHPanelView *thePanel() {
                               NSString *path) {
             SAFE(openRepoFile(owner, repo, branch, path))
         };
+        sPanel.onOpenLocalFile = ^(NSString *path) {
+            SAFE(npp(NPPM_DOOPEN, 0, (intptr_t)path.UTF8String))
+        };
         sPanel.onOpenSettings = ^{
             SAFE(openSettings())
         };
