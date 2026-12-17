@@ -1,5 +1,6 @@
-// Panel.mm — the docked panel: one view with a Repositories | Issues switch,
-// a shared filter field, Refresh and Settings buttons, and a status line.
+// Panel.mm — the docked panel: one view with underlined-word Repositories |
+// Issues tabs, a shared filter field, a sort control (Issues view only),
+// Refresh and Settings buttons, and a status line.
 // Repositories is the Windows plugin's lazy tree (expand loads a folder via
 // the Contents API, double-click opens a file). Issues is the macOS addition:
 // every open issue of the configured organizations/users, grouped by
@@ -254,13 +255,109 @@ static GHNode *noteNode(NSString *text) {
 }
 @end
 
+// ── underlined-word tab bar (Repositories | Issues) ─────────────────────────
+// Website-style tabs: plain words, the active one emphasized and carrying an
+// accent-colored underline; inactive ones are gray. Slot widths are measured
+// at the selected (semibold) weight so switching tabs never shifts layout.
+
+@interface GHTabBar : NSView
+@property(nonatomic) NSInteger selectedIndex;
+@property(nonatomic, copy) void (^onChange)(NSInteger index);
+- (instancetype)initWithTitles:(NSArray<NSString *> *)titles;
+@end
+
+@implementation GHTabBar {
+    NSArray<NSButton *> *_buttons;
+    NSArray<NSNumber *> *_widths;
+    NSView *_underline;
+}
+
+static const CGFloat kTabGap = 16, kTabBarHeight = 20;
+
+- (instancetype)initWithTitles:(NSArray<NSString *> *)titles {
+    self = [super initWithFrame:NSZeroRect];
+    NSFont *bold = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+    NSMutableArray *buttons = [NSMutableArray new];
+    NSMutableArray *widths = [NSMutableArray new];
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        NSButton *b = [NSButton buttonWithTitle:titles[i] target:self
+                                         action:@selector(tabClicked:)];
+        b.bordered = NO;
+        b.tag = (NSInteger)i;
+        [buttons addObject:b];
+        [widths addObject:@(ceil([titles[i] sizeWithAttributes:
+                                  @{NSFontAttributeName: bold}].width) + 2)];
+        [self addSubview:b];
+    }
+    _buttons = buttons;
+    _widths = widths;
+    _underline = [NSView new];
+    _underline.wantsLayer = YES;
+    [self addSubview:_underline];
+    [self applySelection];
+    return self;
+}
+
+- (NSSize)intrinsicContentSize {
+    CGFloat w = 0;
+    for (NSNumber *n in _widths) w += n.doubleValue;
+    if (_widths.count) w += kTabGap * (_widths.count - 1);
+    return NSMakeSize(w, kTabBarHeight);
+}
+
+- (void)setSelectedIndex:(NSInteger)selectedIndex {
+    _selectedIndex = selectedIndex;
+    [self applySelection];
+}
+
+- (void)applySelection {
+    for (NSButton *b in _buttons) {
+        BOOL sel = b.tag == _selectedIndex;
+        b.attributedTitle = [[NSAttributedString alloc]
+            initWithString:b.title
+                attributes:@{
+                    NSFontAttributeName:
+                        [NSFont systemFontOfSize:11
+                                          weight:sel ? NSFontWeightSemibold
+                                                     : NSFontWeightRegular],
+                    NSForegroundColorAttributeName:
+                        sel ? NSColor.labelColor : NSColor.secondaryLabelColor,
+                }];
+    }
+    [self setNeedsLayout:YES];
+}
+
+- (void)tabClicked:(NSButton *)sender {
+    if (sender.tag == _selectedIndex) return;
+    self.selectedIndex = sender.tag;
+    if (_onChange) _onChange(sender.tag);
+}
+
+- (void)layout {
+    [super layout];
+    CGFloat x = 0;
+    for (NSButton *b in _buttons) {
+        CGFloat w = _widths[(NSUInteger)b.tag].doubleValue;
+        b.frame = NSMakeRect(x, 3, w, kTabBarHeight - 3);
+        if (b.tag == _selectedIndex) _underline.frame = NSMakeRect(x, 0, w, 2);
+        x += w + kTabGap;
+    }
+    _underline.layer.backgroundColor = NSColor.controlAccentColor.CGColor;
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+    [super viewDidChangeEffectiveAppearance];
+    [self setNeedsLayout:YES];  // re-resolve the accent CGColor
+}
+@end
+
 // ── the panel ───────────────────────────────────────────────────────────────
 
 @interface GHPanelView () <NSOutlineViewDataSource, NSOutlineViewDelegate,
                            NSSearchFieldDelegate> {
-    NSSegmentedControl *_segment;
+    GHTabBar *_tabs;
     NSSearchField *_search;
-    NSButton *_refreshBtn, *_gearBtn;
+    NSButton *_refreshBtn, *_gearBtn, *_sortBtn;
     NSScrollView *_repoScroll, *_issueScroll;
     NSOutlineView *_repoOutline, *_issueOutline;
     NSTextField *_status;
@@ -288,13 +385,13 @@ static GHNode *noteNode(NSString *text) {
     _allIssues = @[];
     _groups = @[];
 
-    _segment = [NSSegmentedControl segmentedControlWithLabels:@[@"Repositories", @"Issues"]
-        trackingMode:NSSegmentSwitchTrackingSelectOne
-        target:self action:@selector(segmentChanged:)];
-    _segment.selectedSegment =
+    _tabs = [[GHTabBar alloc] initWithTitles:@[@"Repositories", @"Issues"]];
+    _tabs.selectedIndex =
         [ghrvGetStr(@"view", @"repos") isEqualToString:@"issues"] ? 1 : 0;
-    _segment.translatesAutoresizingMaskIntoConstraints = NO;
-    [self addSubview:_segment];
+    __weak GHPanelView *weakSelf = self;
+    _tabs.onChange = ^(NSInteger idx) { (void)idx; [weakSelf viewTabChanged]; };
+    _tabs.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_tabs];
 
     _refreshBtn = [NSButton buttonWithImage:symbol(@"arrow.clockwise")
                                      target:self action:@selector(refreshClicked:)];
@@ -302,6 +399,13 @@ static GHNode *noteNode(NSString *text) {
     _refreshBtn.toolTip = @"Refresh";
     _refreshBtn.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_refreshBtn];
+
+    _sortBtn = [NSButton buttonWithImage:symbol(@"arrow.up.arrow.down")
+                                  target:self action:@selector(sortClicked:)];
+    _sortBtn.bezelStyle = NSBezelStyleTexturedRounded;
+    _sortBtn.translatesAutoresizingMaskIntoConstraints = NO;
+    [self addSubview:_sortBtn];
+    [self updateSortTooltip];
 
     _gearBtn = [NSButton buttonWithImage:symbol(@"gearshape")
                                   target:self action:@selector(gearClicked:)];
@@ -334,8 +438,6 @@ static GHNode *noteNode(NSString *text) {
     _status.translatesAutoresizingMaskIntoConstraints = NO;
     [self addSubview:_status];
 
-    NSDictionary *views = @{@"seg": _segment, @"ref": _refreshBtn, @"gear": _gearBtn,
-                            @"search": _search, @"status": _status};
     for (NSScrollView *sv in @[_repoScroll, _issueScroll]) {
         [NSLayoutConstraint activateConstraints:@[
             [sv.topAnchor constraintEqualToAnchor:_search.bottomAnchor constant:4],
@@ -344,15 +446,16 @@ static GHNode *noteNode(NSString *text) {
             [sv.bottomAnchor constraintEqualToAnchor:_status.topAnchor constant:-2],
         ]];
     }
-    (void)views;
     [NSLayoutConstraint activateConstraints:@[
-        [_segment.topAnchor constraintEqualToAnchor:self.topAnchor constant:5],
-        [_segment.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:6],
-        [_gearBtn.centerYAnchor constraintEqualToAnchor:_segment.centerYAnchor],
+        [_tabs.topAnchor constraintEqualToAnchor:self.topAnchor constant:6],
+        [_tabs.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
+        [_gearBtn.centerYAnchor constraintEqualToAnchor:_tabs.centerYAnchor],
         [_gearBtn.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-6],
-        [_refreshBtn.centerYAnchor constraintEqualToAnchor:_segment.centerYAnchor],
+        [_refreshBtn.centerYAnchor constraintEqualToAnchor:_tabs.centerYAnchor],
         [_refreshBtn.trailingAnchor constraintEqualToAnchor:_gearBtn.leadingAnchor constant:-4],
-        [_search.topAnchor constraintEqualToAnchor:_segment.bottomAnchor constant:4],
+        [_sortBtn.centerYAnchor constraintEqualToAnchor:_tabs.centerYAnchor],
+        [_sortBtn.trailingAnchor constraintEqualToAnchor:_refreshBtn.leadingAnchor constant:-4],
+        [_search.topAnchor constraintEqualToAnchor:_tabs.bottomAnchor constant:5],
         [_search.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:6],
         [_search.trailingAnchor constraintEqualToAnchor:self.trailingAnchor constant:-6],
         [_status.leadingAnchor constraintEqualToAnchor:self.leadingAnchor constant:8],
@@ -396,13 +499,13 @@ static GHNode *noteNode(NSString *text) {
 
 // ── view switching, filter persistence ──────────────────────────────────────
 
-- (BOOL)issuesMode { return _segment.selectedSegment == 1; }
+- (BOOL)issuesMode { return _tabs.selectedIndex == 1; }
 
 - (NSString *)viewKeyForFilter {
     return self.issuesMode ? @"issuesFilter" : @"filter";
 }
 
-- (void)segmentChanged:(id)sender {
+- (void)viewTabChanged {
     ghrvSetStr(@"view", self.issuesMode ? @"issues" : @"repos");
     ghrvSettingsSave();
     _search.stringValue = ghrvGetStr(self.viewKeyForFilter, @"");
@@ -412,6 +515,7 @@ static GHNode *noteNode(NSString *text) {
 - (void)applyViewChoice {
     _repoScroll.hidden = self.issuesMode;
     _issueScroll.hidden = !self.issuesMode;
+    _sortBtn.hidden = !self.issuesMode;
     [self fetchIfNeeded];
     [self updateStatus];
 }
@@ -461,8 +565,54 @@ static GHNode *noteNode(NSString *text) {
     if (self.onOpenSettings) self.onOpenSettings();
 }
 
+// ── issue sorting (same "issueSort" key the settings dialog edits) ──────────
+
+static NSArray<NSString *> *sortTitles() {
+    return @[@"Recently updated", @"Newest", @"Most commented"];
+}
+static NSArray<NSString *> *sortKeys() {
+    return @[@"updated", @"created", @"comments"];
+}
+
+- (void)updateSortTooltip {
+    NSString *cur = ghrvGetStr(@"issueSort", @"updated");
+    NSUInteger i = [sortKeys() indexOfObject:cur];
+    _sortBtn.toolTip = [NSString stringWithFormat:@"Sort issues — %@",
+                        sortTitles()[i == NSNotFound ? 0 : i]];
+}
+
+- (void)sortClicked:(NSButton *)sender {
+    NSMenu *m = [NSMenu new];
+    NSString *cur = ghrvGetStr(@"issueSort", @"updated");
+    NSArray<NSString *> *titles = sortTitles(), *keys = sortKeys();
+    for (NSUInteger i = 0; i < titles.count; i++) {
+        NSMenuItem *mi = [m addItemWithTitle:titles[i]
+                                      action:@selector(sortPicked:)
+                               keyEquivalent:@""];
+        mi.target = self;
+        mi.representedObject = keys[i];
+        mi.state = [cur isEqualToString:keys[i]] ? NSControlStateValueOn
+                                                 : NSControlStateValueOff;
+    }
+    [m popUpMenuPositioningItem:nil atLocation:NSMakePoint(0, -2) inView:sender];
+}
+
+- (void)sortPicked:(NSMenuItem *)mi {
+    NSString *key = mi.representedObject;
+    if ([key isEqualToString:ghrvGetStr(@"issueSort", @"updated")]) return;
+    ghrvSetStr(@"issueSort", key);
+    ghrvSettingsSave();
+    [self updateSortTooltip];
+    // The sort is also the server-side sort: when the list is truncated it
+    // decides WHICH issues we were given, not just their order — refetch.
+    if (_issuesFetched && (NSInteger)_allIssues.count < _issueTotal)
+        [self fetchIssues];
+    else
+        [self regroupIssues];
+}
+
 - (void)noteViewChanged {
-    _segment.selectedSegment =
+    _tabs.selectedIndex =
         [ghrvGetStr(@"view", @"repos") isEqualToString:@"issues"] ? 1 : 0;
     _search.stringValue = ghrvGetStr(self.viewKeyForFilter, @"");
     [self applyViewChoice];
